@@ -1,4 +1,4 @@
-"""Modulul M1: Autentificare institutionala USV (@usv.ro) si administrare conturi."""
+"""Modulul M1: Autentificare institutionala USV, resetare parola si conturi."""
 
 from functools import wraps
 from flask import abort, flash, redirect, render_template, request, session, url_for
@@ -30,6 +30,67 @@ def get_all_users():
     return db.query_all(
         "SELECT id, email, name, role, created_at FROM users ORDER BY id DESC;"
     )
+
+
+def get_pending_password_resets():
+    """Returneaza cererile de resetare parola aflate in asteptare."""
+    return db.query_all(
+        "SELECT pr.id, pr.user_id, pr.created_at, u.name, u.email, u.role "
+        "FROM password_resets pr JOIN users u ON u.id = pr.user_id "
+        "WHERE pr.status = 'pending' ORDER BY pr.created_at ASC;"
+    )
+
+
+def request_password_reset(email):
+    """Inregistreaza o cerere de resetare parola pentru un cont USV existent."""
+    from backend.notifications import notify_admins
+
+    clean_email = (email or "").strip().lower()
+    if not is_valid_usv_email(clean_email):
+        return False, "Introdu o adresă validă de email instituțional USV."
+    user = db.query_one("SELECT id, name FROM users WHERE email = ?;", (clean_email,))
+    if not user:
+        return False, "Nu există niciun cont înregistrat cu acest email USV."
+    existing = db.query_one(
+        "SELECT id FROM password_resets WHERE user_id = ? AND status = 'pending';",
+        (user["id"],),
+    )
+    if existing:
+        return True, "Există deja o cerere de resetare în așteptare pentru acest cont."
+    db.execute("INSERT INTO password_resets (user_id) VALUES (?);", (user["id"],))
+    notify_admins(
+        "reset_parola",
+        "Cerere resetare parolă",
+        f"Utilizatorul {user['name']} ({clean_email}) solicită resetarea parolei.",
+    )
+    return True, "Cererea a fost trimisă administratorului. Vei primi o parolă nouă."
+
+
+def reset_user_password(user_id, new_password):
+    """Seteaza o parola noua pentru utilizator si inchide cererile pending."""
+    from backend.notifications import add_notification
+
+    if len(new_password or "") < 6:
+        return False, "Noua parolă trebuie să conțină cel puțin 6 caractere."
+    user = db.query_one("SELECT id, name, email FROM users WHERE id = ?;", (user_id,))
+    if not user:
+        return False, "Utilizatorul nu a fost găsit."
+    db.execute(
+        "UPDATE users SET password_hash = ? WHERE id = ?;",
+        (generate_password_hash(new_password), user_id),
+    )
+    db.execute(
+        "UPDATE password_resets SET status = 'resolved' "
+        "WHERE user_id = ? AND status = 'pending';",
+        (user_id,),
+    )
+    add_notification(
+        user_id,
+        "reset_parola",
+        "Parolă resetată de administrator",
+        "Parola contului tău USV a fost resetată de administrator.",
+    )
+    return True, f"Parola pentru {user['name']} ({user['email']}) a fost actualizată."
 
 
 def register_usv_user(name, email, password, role):
@@ -80,7 +141,7 @@ def role_required(*allowed_roles):
 
 
 def register_routes(app):
-    """Inregistreaza rutele de autentificare si inregistrare utilizatori (admin)."""
+    """Inregistreaza rutele de autentificare, parola uitata si admin utilizatori."""
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if session.get("user_id"):
@@ -88,6 +149,15 @@ def register_routes(app):
         if request.method == "POST":
             return _handle_login_post()
         return render_template("login.html")
+
+    @app.route("/forgot-password", methods=["GET", "POST"])
+    def forgot_password():
+        if request.method == "POST":
+            ok, msg = request_password_reset(request.form.get("email"))
+            flash(msg, "success" if ok else "error")
+            if ok:
+                return redirect(url_for("login"))
+        return render_template("forgot_password.html")
 
     @app.route("/demo-login/<role>", methods=["POST"])
     def demo_login(role):
@@ -129,7 +199,16 @@ def register_routes(app):
             active_nav="admin",
             admin_tab="utilizatori",
             users=get_all_users(),
+            reset_requests=get_pending_password_resets(),
         )
+
+    @app.route("/admin/users/<int:user_id>/reset-password", methods=["POST"])
+    @login_required
+    @role_required("admin")
+    def admin_reset_password(user_id):
+        ok, msg = reset_user_password(user_id, request.form.get("new_password"))
+        flash(msg, "success" if ok else "error")
+        return redirect(url_for("admin_users"))
 
 
 def _handle_login_post():

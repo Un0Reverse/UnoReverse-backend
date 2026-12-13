@@ -22,26 +22,54 @@ def get_rooms_occupancy():
     return report
 
 
+def set_room_status(room_id, target_status=None):
+    """Seteaza sau comuta statusul unei sali si al celor 16 statii ale sale."""
+    room = db.query_one("SELECT status, name FROM rooms WHERE id = ?;", (room_id,))
+    if not room:
+        return
+    current = (room["status"] or "").strip().lower()
+    if target_status in ("disponibila", "mentenanta"):
+        new_status = target_status
+    else:
+        new_status = "disponibila" if current == "mentenanta" else "mentenanta"
+    db.execute("UPDATE rooms SET status = ? WHERE id = ?;", (new_status, room_id))
+    db.execute("UPDATE stations SET status = ? WHERE room_id = ?;", (new_status, room_id))
+    label = "disponibilă" if new_status == "disponibila" else "în mentenanță"
+    flash(f"{room['name']} (și cele 16 stații): setată ca {label}.", "success")
+
+
+def set_equipment_status(eq_id, target_status=None):
+    """Seteaza sau comuta statusul unui echipament intre disponibil si mentenanta."""
+    eq = db.query_one("SELECT status, name FROM equipment WHERE id = ?;", (eq_id,))
+    if not eq:
+        return
+    current = (eq["status"] or "").strip().lower()
+    if target_status in ("disponibil", "mentenanta"):
+        new_status = target_status
+    else:
+        new_status = "disponibil" if current == "mentenanta" else "mentenanta"
+    db.execute("UPDATE equipment SET status = ? WHERE id = ?;", (new_status, eq_id))
+    label = "disponibil" if new_status == "disponibil" else "în mentenanță"
+    flash(f"{eq['name']}: setat ca {label}.", "success")
+
+
 def register_routes(app):
     """Inregistreaza rutele de raportare si administrare resurse."""
     @app.route("/admin/reports")
     @login_required
     @role_required("admin")
     def admin_reports():
-        occupancy = get_rooms_occupancy()
         return render_template(
             "admin_reports.html",
             active_nav="admin",
             admin_tab="rapoarte",
-            occupancy=occupancy,
+            occupancy=get_rooms_occupancy(),
         )
 
     @app.route("/admin/resources")
     @login_required
     @role_required("admin")
     def admin_resources():
-        rooms = get_all_rooms()
-        equipment_list = get_filtered_equipment()
         expiry = db.query_one(
             "SELECT value FROM settings WHERE key = 'pending_expiry_hours';"
         )
@@ -49,8 +77,8 @@ def register_routes(app):
             "admin_resources.html",
             active_nav="admin",
             admin_tab="resurse",
-            rooms=rooms,
-            equipment_list=equipment_list,
+            rooms=get_all_rooms(),
+            equipment_list=get_filtered_equipment(),
             categories=get_categories(),
             expiry_hours=expiry["value"] if expiry else "48",
         )
@@ -59,11 +87,13 @@ def register_routes(app):
     @login_required
     @role_required("admin")
     def toggle_resource_maintenance(res_type, res_id):
+        target = request.form.get("target_status")
         if res_type == "room":
-            _toggle_room_status(res_id)
+            set_room_status(res_id, target)
         elif res_type == "equipment":
-            _toggle_equipment_status(res_id)
-        return redirect(url_for("admin_resources"))
+            set_equipment_status(res_id, target)
+        next_url = request.form.get("next") or url_for("admin_resources")
+        return redirect(next_url)
 
     @app.route("/admin/settings", methods=["POST"])
     @login_required
@@ -77,24 +107,3 @@ def register_routes(app):
             )
             flash(f"Termenul de expirare a fost actualizat la {hours}h.", "success")
         return redirect(url_for("admin_resources"))
-
-
-def _toggle_room_status(room_id):
-    """Comuta statusul unei sali si al celor 16 statii intre disponibila si mentenanta."""
-    room = db.query_one("SELECT status, name FROM rooms WHERE id = ?;", (room_id,))
-    if not room:
-        return
-    new_status = "mentenanta" if room["status"] == "disponibila" else "disponibila"
-    db.execute("UPDATE rooms SET status = ? WHERE id = ?;", (new_status, room_id))
-    db.execute("UPDATE stations SET status = ? WHERE room_id = ?;", (new_status, room_id))
-    flash(f"{room['name']}: status actualizat la '{new_status}'.", "success")
-
-
-def _toggle_equipment_status(eq_id):
-    """Comuta statusul unui echipament intre disponibil si mentenanta."""
-    eq = db.query_one("SELECT status, name FROM equipment WHERE id = ?;", (eq_id,))
-    if not eq:
-        return
-    new_status = "mentenanta" if eq["status"] == "disponibil" else "disponibil"
-    db.execute("UPDATE equipment SET status = ? WHERE id = ?;", (new_status, eq_id))
-    flash(f"{eq['name']}: status actualizat la '{new_status}'.", "success")
