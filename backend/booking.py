@@ -9,22 +9,29 @@ from backend.notifications import notify_admins
 from backend.rooms import get_room_by_id
 
 
-def check_availability(resource_type, resource_id, start_time, end_time):
+def check_availability(
+    resource_type, resource_id, start_time, end_time, exclude_booking_id=None
+):
     """Verifica daca resursa este disponibila in intervalul [start_time, end_time)."""
     if start_time >= end_time:
         return False, "Ora de sfârșit trebuie să fie după ora de început."
     status_ok, status_msg = _check_resource_operational(resource_type, resource_id)
     if not status_ok:
         return False, status_msg
-    direct = db.query_one(
+    sql = (
         "SELECT id FROM bookings WHERE resource_type = ? AND resource_id = ? "
         "AND status IN ('pending', 'confirmed') "
-        "AND start_time < ? AND end_time > ?;",
-        (resource_type, resource_id, end_time, start_time),
+        "AND start_time < ? AND end_time > ?"
     )
-    if direct:
+    params = [resource_type, resource_id, end_time, start_time]
+    if exclude_booking_id is not None:
+        sql += " AND id != ?"
+        params.append(exclude_booking_id)
+    if db.query_one(sql + ";", tuple(params)):
         return False, "Intervalul se suprapune cu o rezervare existentă."
-    return _check_room_station_conflict(resource_type, resource_id, start_time, end_time)
+    return _check_room_station_conflict(
+        resource_type, resource_id, start_time, end_time, exclude_booking_id
+    )
 
 
 def get_resource_display_name(resource_type, resource_id):
@@ -119,26 +126,35 @@ def _check_resource_operational(resource_type, resource_id):
     return True, "OK"
 
 
-def _check_room_station_conflict(resource_type, resource_id, start_time, end_time):
+def _check_room_station_conflict(
+    resource_type, resource_id, start_time, end_time, exclude_booking_id=None
+):
     """Previne suprapunerea intre rezervarea unei sali intregi si statiile ei."""
+    excl = " AND b.id != ?" if exclude_booking_id is not None else ""
     if resource_type == "room":
+        params = [resource_id, end_time, start_time]
+        if exclude_booking_id is not None:
+            params.append(exclude_booking_id)
         conflict = db.query_one(
             "SELECT b.id FROM bookings b JOIN stations s ON b.resource_id = s.id "
             "WHERE b.resource_type = 'station' AND s.room_id = ? "
             "AND b.status IN ('pending', 'confirmed') "
-            "AND b.start_time < ? AND b.end_time > ?;",
-            (resource_id, end_time, start_time),
+            f"AND b.start_time < ? AND b.end_time > ?{excl};",
+            tuple(params),
         )
         if conflict:
             return False, "Există deja stații rezervate în această sală pe intervalul ales."
     elif resource_type == "station":
         st = db.query_one("SELECT room_id FROM stations WHERE id = ?;", (resource_id,))
         if st:
+            params = [st["room_id"], end_time, start_time]
+            if exclude_booking_id is not None:
+                params.append(exclude_booking_id)
             conflict = db.query_one(
-                "SELECT id FROM bookings WHERE resource_type = 'room' AND resource_id = ? "
-                "AND status IN ('pending', 'confirmed') "
-                "AND start_time < ? AND end_time > ?;",
-                (st["room_id"], end_time, start_time),
+                "SELECT b.id FROM bookings b WHERE b.resource_type = 'room' AND b.resource_id = ? "
+                "AND b.status IN ('pending', 'confirmed') "
+                f"AND b.start_time < ? AND b.end_time > ?{excl};",
+                tuple(params),
             )
             if conflict:
                 return False, "Întreaga sală este deja rezervată în acest interval."

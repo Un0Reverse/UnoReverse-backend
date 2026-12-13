@@ -1,8 +1,8 @@
-"""Modulul M1: Autentificare institutionala USV (@usv.ro) si control acces."""
+"""Modulul M1: Autentificare institutionala USV (@usv.ro) si administrare conturi."""
 
 from functools import wraps
 from flask import abort, flash, redirect, render_template, request, session, url_for
-from werkzeug.security import check_password_hash
+from werkzeug.security import check_password_hash, generate_password_hash
 import config
 from backend import db
 
@@ -23,6 +23,34 @@ def get_current_user():
     return db.query_one(
         "SELECT id, email, name, role FROM users WHERE id = ?;", (user_id,)
     )
+
+
+def get_all_users():
+    """Returneaza lista tuturor utilizatorilor inregistrati in baza de date."""
+    return db.query_all(
+        "SELECT id, email, name, role, created_at FROM users ORDER BY id DESC;"
+    )
+
+
+def register_usv_user(name, email, password, role):
+    """Valideaza si salveaza un cont nou de student sau cadru didactic in DB."""
+    clean_name = (name or "").strip()
+    clean_email = (email or "").strip().lower()
+    if not clean_name:
+        return False, "Numele complet este obligatoriu."
+    if not is_valid_usv_email(clean_email):
+        return False, "Emailul trebuie să aparțină domeniului USV (@usv.ro sau @student.usv.ro)."
+    if role not in ("student", "cadru"):
+        return False, "Rol invalid. Poți înregistra doar studenți sau cadre didactice."
+    if len(password or "") < 6:
+        return False, "Parola trebuie să conțină cel puțin 6 caractere."
+    if db.query_one("SELECT id FROM users WHERE email = ?;", (clean_email,)):
+        return False, f"Există deja un cont înregistrat cu emailul {clean_email}."
+    db.execute(
+        "INSERT INTO users (email, name, password_hash, role) VALUES (?, ?, ?, ?);",
+        (clean_email, clean_name, generate_password_hash(password), role),
+    )
+    return True, f"Contul pentru {clean_name} ({clean_email}) a fost salvat în baza de date."
 
 
 def login_required(view_func):
@@ -52,7 +80,7 @@ def role_required(*allowed_roles):
 
 
 def register_routes(app):
-    """Inregistreaza rutele de autentificare in aplicatia Flask."""
+    """Inregistreaza rutele de autentificare si inregistrare utilizatori (admin)."""
     @app.route("/login", methods=["GET", "POST"])
     def login():
         if session.get("user_id"):
@@ -81,6 +109,27 @@ def register_routes(app):
         session.clear()
         flash("Te-ai deconectat cu succes.", "success")
         return redirect(url_for("login"))
+
+    @app.route("/admin/users", methods=["GET", "POST"])
+    @login_required
+    @role_required("admin")
+    def admin_users():
+        if request.method == "POST":
+            ok, msg = register_usv_user(
+                request.form.get("name"),
+                request.form.get("email"),
+                request.form.get("password"),
+                request.form.get("role"),
+            )
+            flash(msg, "success" if ok else "error")
+            if ok:
+                return redirect(url_for("admin_users"))
+        return render_template(
+            "admin_users.html",
+            active_nav="admin",
+            admin_tab="utilizatori",
+            users=get_all_users(),
+        )
 
 
 def _handle_login_post():

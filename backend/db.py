@@ -57,8 +57,20 @@ def execute_returning_id(sql, params=()):
         conn.close()
 
 
-def _seed_demo_users(conn):
-    """Populeaza conturile demo USV daca nu exista deja."""
+def _reset_outdated_tables(conn):
+    """Recreeaza tabelele daca exista o baza de date veche din scheletul M0."""
+    cols = [r["name"] for r in conn.execute("PRAGMA table_info(users);").fetchall()]
+    if cols and "password_hash" not in cols:
+        conn.executescript(
+            "DROP TABLE IF EXISTS notifications; DROP TABLE IF EXISTS bookings;"
+            "DROP TABLE IF EXISTS equipment; DROP TABLE IF EXISTS categories;"
+            "DROP TABLE IF EXISTS stations; DROP TABLE IF EXISTS rooms;"
+            "DROP TABLE IF EXISTS users; DROP TABLE IF EXISTS settings;"
+        )
+
+
+def _seed_demo_data(conn):
+    """Populeaza conturile demo USV si cereri initiale in asteptare."""
     demo_users = [
         ("ana.maria@student.usv.ro", "Ana Maria", "student123", "student"),
         ("ion.popescu@usv.ro", "Ion Popescu", "cadru123", "cadru"),
@@ -70,18 +82,33 @@ def _seed_demo_users(conn):
             "VALUES (?, ?, ?, ?);",
             (email, name, generate_password_hash(raw_pass), role),
         )
+    existing = conn.execute("SELECT COUNT(*) AS c FROM bookings;").fetchone()["c"]
+    if existing == 0:
+        conn.execute(
+            "INSERT INTO bookings (code, user_id, resource_type, resource_id, "
+            "booking_type, start_time, end_time, status, accepted_terms) "
+            "VALUES ('R-1051', 1, 'equipment', 5, 'orara', '2026-11-24 14:00', "
+            "'2026-11-24 16:00', 'pending', 1);"
+        )
+        conn.execute(
+            "INSERT INTO bookings (code, user_id, resource_type, resource_id, "
+            "booking_type, start_time, end_time, status, accepted_terms) "
+            "VALUES ('R-1052', 2, 'room', 2, 'orara', '2026-11-25 10:00', "
+            "'2026-11-25 12:00', 'pending', 1);"
+        )
 
 
 def init_db():
     """Aplica schema.sql si seed.sql la pornirea aplicatiei (idempotent)."""
     conn = get_connection()
     try:
+        _reset_outdated_tables(conn)
         with open(config.SCHEMA_PATH, "r", encoding="utf-8") as f:
             conn.executescript(f.read())
         if os.path.exists(config.SEED_PATH):
             with open(config.SEED_PATH, "r", encoding="utf-8") as f:
                 conn.executescript(f.read())
-        _seed_demo_users(conn)
+        _seed_demo_data(conn)
         conn.commit()
     finally:
         conn.close()

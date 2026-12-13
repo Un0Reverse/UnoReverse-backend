@@ -55,27 +55,30 @@ def register_routes(app):
             flash("Cererea nu mai este în așteptare.", "error")
             return redirect(url_for("admin_approvals"))
         res_name = get_resource_display_name(booking["resource_type"], booking["resource_id"])
-        if action == "approve":
+        if action in ("approve", "accept"):
             _approve_booking(booking, res_name)
-        else:
+        elif action in ("reject", "decline"):
             _reject_booking(booking, res_name)
         return redirect(url_for("admin_approvals"))
 
 
 def _approve_booking(booking, res_name):
     """Aproba o rezervare dupa re-verificarea disponibilitatii."""
-    db.execute("UPDATE bookings SET status = 'cancelled' WHERE id = ?;", (booking["id"],))
     ok, reason = check_availability(
-        booking["resource_type"], booking["resource_id"],
-        booking["start_time"], booking["end_time"],
+        booking["resource_type"],
+        booking["resource_id"],
+        booking["start_time"],
+        booking["end_time"],
+        exclude_booking_id=booking["id"],
     )
     if not ok:
-        db.execute("UPDATE bookings SET status = 'pending' WHERE id = ?;", (booking["id"],))
         flash(f"Nu se poate aproba: {reason}", "error")
         return
     db.execute("UPDATE bookings SET status = 'confirmed' WHERE id = ?;", (booking["id"],))
     add_notification(
-        booking["user_id"], "aprobare", "Rezervare confirmată",
+        booking["user_id"],
+        "aprobare",
+        "Rezervare confirmată",
         f"{booking['code']} · {res_name} ({booking['start_time']}) a fost aprobată.",
         booking["id"],
     )
@@ -86,7 +89,9 @@ def _reject_booking(booking, res_name):
     """Respinge o cerere de rezervare si notifica solicitantul."""
     db.execute("UPDATE bookings SET status = 'rejected' WHERE id = ?;", (booking["id"],))
     add_notification(
-        booking["user_id"], "respingere", "Cerere respinsă",
+        booking["user_id"],
+        "respingere",
+        "Cerere respinsă",
         f"{booking['code']} · {res_name} — resursă indisponibilă sau alocată cu prioritate.",
         booking["id"],
     )
